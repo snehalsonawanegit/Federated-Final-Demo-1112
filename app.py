@@ -40,7 +40,8 @@ def load_data():
     y = (df[TARGET] == 2).astype(int)
     X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.25, stratify=y, random_state=1)
     scaler = StandardScaler().fit(X_train)
-    return scaler.transform(X_train), scaler.transform(X_test), y_train.values, y_test.values, X_test.reset_index(drop=True)
+    return (scaler.transform(X_train), scaler.transform(X_test), y_train.values, y_test.values,
+            X_test.reset_index(drop=True), scaler, X_train.median())
 
 
 def split_hospitals(X, y, non_iid):
@@ -179,6 +180,8 @@ def training():
     non_iid = left.checkbox("Uneven (non-IID) data across hospitals")
     offline = right.multiselect("Offline hospitals", HOSPITALS)
     attacker = right.selectbox("Hospital that tampers with its update", ["None"] + HOSPITALS)
+    if attacker != "None":
+        right.warning(f"{attacker} will tamper with its update in every round.")
     verify = right.checkbox("Blockchain verification on", value=True)
 
     hospitals = split_hospitals(X_train, y_train, non_iid)
@@ -210,19 +213,31 @@ def prediction():
     out = need_model()
     if out is None:
         return
-    i = st.number_input("Test patient number", 0, len(y_test) - 1, 0)
-    st.dataframe(X_raw.iloc[[i]], hide_index=True)
-    p = float(predict_proba(out["w"], X_test[i:i + 1])[0])
+    mode = st.radio("Patient data", ["Choose an existing test patient", "Enter a new patient"], horizontal=True)
+    if mode == "Choose an existing test patient":
+        i = st.number_input("Test patient number", 0, len(y_test) - 1, 0)
+        row = X_raw.iloc[[i]]
+        label = f"Test patient {i}"
+        actual = "Mesothelioma" if y_test[i] == 1 else "Healthy"
+        st.dataframe(row, hide_index=True)
+    else:
+        label = st.text_input("Patient ID", "New patient")
+        fields = st.columns(4)
+        values = {c: fields[n % 4].number_input(c, value=float(defaults[c]), key=f"new_{c}") for n, c in enumerate(X_raw.columns)}
+        row = pd.DataFrame([values])
+        actual = "Unknown (new patient)"
+
+    p = float(predict_proba(out["w"], scaler.transform(row))[0])
     result = "Mesothelioma" if p >= 0.5 else "Healthy"
     c1, c2, c3 = st.columns(3)
     c1.metric("Prediction", result)
     c2.metric("Probability of mesothelioma", f"{p:.1%}")
-    c3.metric("Actual diagnosis", "Mesothelioma" if y_test[i] == 1 else "Healthy")
+    c3.metric("Actual diagnosis", actual)
 
     if st.button("Save prediction to record"):
         store()["predictions"].append({"Time": datetime.now().strftime("%H:%M:%S"), "Doctor": st.session_state["user"],
-                                       "Patient": i, "Prediction": result, "Probability": round(p, 3)})
-        log(f"Saved prediction for test patient {i}: {result}")
+                                       "Patient": label, "Prediction": result, "Probability": round(p, 3)})
+        log(f"Saved prediction for {label}: {result}")
     mine = [r for r in store()["predictions"] if r["Doctor"] == st.session_state["user"]]
     if mine:
         st.subheader("My saved predictions")
@@ -285,7 +300,7 @@ def event_log():
     st.dataframe(pd.DataFrame(events[::-1]), hide_index=True, width="stretch")
 
 
-X_train, X_test, y_train, y_test, X_raw = load_data()
+X_train, X_test, y_train, y_test, X_raw, scaler, defaults = load_data()
 
 if "user" not in st.session_state:
     login()
